@@ -43,6 +43,10 @@ class TikHubTransportError(BackfillError):
     status = "network"
 
 
+class TikHubDetailResponseError(TikHubTransportError):
+    status = "parse"
+
+
 class TikHubBudgetExhausted(BackfillError):
     pass
 
@@ -190,6 +194,8 @@ class TikHubTransport:
         try:
             payload = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            if endpoint in {DETAIL_ENDPOINT, FALLBACK_DETAIL_ENDPOINT}:
+                raise TikHubDetailResponseError("TikHub returned an invalid article detail response") from error
             raise BackfillError("TikHub returned an invalid response") from error
         if not isinstance(payload, dict) or payload.get("code") != 200:
             raise BackfillError("TikHub rejected the request")
@@ -298,7 +304,7 @@ def _detail_content(payload: Mapping[str, Any]) -> Mapping[str, Any]:
     data = payload.get("data")
     content = data.get("content") if isinstance(data, dict) else None
     if not isinstance(content, dict):
-        raise BackfillError("TikHub article detail is invalid")
+        raise TikHubDetailResponseError("TikHub article detail is invalid")
     return content
 
 
@@ -361,7 +367,9 @@ def fetch_detail(
     last_error = None
     for attempt, endpoint in enumerate((DETAIL_ENDPOINT, FALLBACK_DETAIL_ENDPOINT, DETAIL_ENDPOINT, FALLBACK_DETAIL_ENDPOINT)):
         try:
-            return transport.post(endpoint, body)
+            payload = transport.post(endpoint, body)
+            _detail_content(payload)
+            return payload
         except (TikHubHTTPError, TikHubTransportError) as error:
             if not recoverable_detail_error(error):
                 raise
