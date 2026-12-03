@@ -7,7 +7,7 @@ import urllib.error
 from types import SimpleNamespace
 
 from intelligence_sources.tikhub_backfill import (
-    BackfillCandidate, BackfillError, TikHubHTTPError, TikHubTransport,
+    BackfillCandidate, BackfillError, TikHubDetailResponseError, TikHubHTTPError, TikHubTransport,
     DETAIL_ENDPOINT, FALLBACK_DETAIL_ENDPOINT, PROFILE_ENDPOINT, TikHubBudgetExhausted, fetch_detail,
 )
 
@@ -49,6 +49,36 @@ class ArticleDetailRecoveryTests(unittest.TestCase):
                     fetch_detail(transport, self.candidate)
                 self.assertEqual(raised.exception.http_status, status)
                 self.assertEqual(transport.calls, 1)
+
+    def test_malformed_article_details_use_the_native_endpoint(self):
+        complete = {'code': 200, 'data': {'content': {'content_text': 'Complete article.'}}}
+        for first in (b'<html>Temporary upstream page</html>', b'{"code":200,"data":{"content":null}}'):
+            with self.subTest(reply=first):
+                calls = []
+
+                def opener(request, timeout):
+                    calls.append((request.full_url, request.data))
+                    response = first if len(calls) == 1 else json.dumps(complete).encode()
+                    return SimpleNamespace(status=200, read=lambda maximum: response)
+
+                transport = TikHubTransport('synthetic-credential-value-1234567890', opener=opener)
+                self.assertEqual(fetch_detail(transport, self.candidate), complete)
+                self.assertEqual([url for url, _ in calls], [
+                    'https://api.tikhub.io' + DETAIL_ENDPOINT,
+                    'https://api.tikhub.io' + FALLBACK_DETAIL_ENDPOINT,
+                ])
+                self.assertEqual(calls[0][1], calls[1][1])
+
+    def test_malformed_replies_stop_at_the_existing_retry_limit(self):
+        def opener(request, timeout):
+            return SimpleNamespace(status=200, read=lambda maximum: b'{"code":200,"data":null}')
+
+        delays = []
+        transport = TikHubTransport('synthetic-credential-value-1234567890', opener=opener, sleeper=delays.append)
+        with self.assertRaises(TikHubDetailResponseError):
+            fetch_detail(transport, self.candidate)
+        self.assertEqual(transport.calls, 4)
+        self.assertEqual(delays, [0, 1, 3])
 
     def test_connection_and_read_timeouts_use_native_fallback(self):
         for failure in (TimeoutError('read timeout'), urllib.error.URLError('connection failed')):
