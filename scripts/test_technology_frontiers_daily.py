@@ -194,7 +194,7 @@ class DailyEditionTests(unittest.TestCase):
         valid={'title':'  Clear title  ','listingDescription':'  Factual description.  ','artDirection':'  Existing concept  '}
         invalid_responses=[ValueError('Model content is not valid JSON'), {},
             {**valid,'artDirection':' '}, {**valid,'title':'T'*201},
-            {**valid,'listingDescription':'D'*181}, {**valid,'title':'\u4e2d\u6587'},
+            {**valid,'title':'\u4e2d\u6587'},
             {**valid,'listingDescription':'Untranslated \u4e2d\u6587'}]
         for invalid in invalid_responses:
             with self.subTest(invalid=invalid), patch.object(daily,'model_call',side_effect=[invalid,valid]) as model, \
@@ -215,7 +215,7 @@ class DailyEditionTests(unittest.TestCase):
         edits={'blocks':[{'blockId':1,'text':'Corrected complete translation.'}]}
         valid={'title':'  Clear title  ','listingDescription':'  Factual description.  '}
         invalid_responses=[ValueError('Model content is not valid JSON'), {}, {**valid,'title':None},
-            {**valid,'title':'T'*201}, {**valid,'listingDescription':'D'*181},
+            {**valid,'title':'T'*201},
             {**valid,'title':'\u4e2d\u6587'}, {**valid,'listingDescription':'Untranslated \u4e2d\u6587'}]
         for invalid in invalid_responses:
             with self.subTest(invalid=invalid), patch.object(daily,'model_call',side_effect=[edits,invalid,valid]) as model, \
@@ -230,6 +230,31 @@ class DailyEditionTests(unittest.TestCase):
             self.assertEqual(result['reviewVersion'],'faithful-v1')
             self.assertEqual(blocks[0]['text'],'Original translation.')
             api.assert_called_once_with('/sources/sample/progress',{'translation':result})
+
+    def test_long_description_uses_the_same_retry_budget_and_preserves_heading_fields(self):
+        heading = {'title': 'Reviewed title', 'listingDescription': 'Long summary. ' * 16,
+                   'artDirection': 'Existing illustration concept'}
+        edited = {'listingDescription': 'The author compares local manufacturing costs with demand forecasts.',
+                  'title': 'Replacement title to ignore', 'artDirection': 'Replacement art to ignore'}
+        for require_art in (False, True):
+            with self.subTest(require_art=require_art), patch.object(
+                    daily, 'model_call', side_effect=[heading, {'listingDescription': heading['listingDescription']}, edited]) as model:
+                result = daily.validated_model_call('Primary heading prompt.', {'article': 'Sample'},
+                    lambda value: daily.validate_heading(value, require_art=require_art), 'heading-validation')
+            self.assertEqual(model.call_count, 3)
+            self.assertEqual(model.call_args.args[1], {
+                'title': heading['title'], 'listingDescription': heading['listingDescription'],
+            })
+            self.assertEqual(result['title'], heading['title'])
+            self.assertEqual(result['listingDescription'], edited['listingDescription'])
+            self.assertEqual(result.get('artDirection'), heading['artDirection'] if require_art else None)
+
+    def test_still_overlong_description_fails_after_three_attempts(self):
+        heading = {'title': 'Title', 'listingDescription': 'Long summary. ' * 16}
+        with patch.object(daily, 'model_call', return_value=heading) as model:
+            with self.assertRaisesRegex(daily.ModelValidationFailure, daily.DESCRIPTION_TOO_LONG):
+                daily.validated_model_call('Prompt', {}, daily.validate_heading, 'heading-validation')
+        self.assertEqual(model.call_count, 3)
 
     def test_heading_retry_exhaustion_preserves_progress_without_accepting_invalid_output(self):
         source={'id':'sample','title':'Source','lines':['source']}
