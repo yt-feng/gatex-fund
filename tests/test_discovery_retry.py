@@ -20,6 +20,7 @@ PRIVATE_MARKER = "private retry detail https://example.invalid/private-source"
 
 PROVIDER_PREAMBLE = '''\
 import json
+import signal
 import sys
 from pathlib import Path
 
@@ -38,6 +39,13 @@ def record_attempt():
 
 class Failure(RuntimeError):
     status = 'captcha'
+
+def expire_discovery_deadline():
+    # Deliver the alarm at a known point, after the fixture has recorded its work.
+    assert signal.getitimer(signal.ITIMER_REAL)[0] > 0
+    assert callable(signal.getsignal(signal.SIGALRM))
+    signal.raise_signal(signal.SIGALRM)
+    raise AssertionError('discovery deadline did not interrupt the provider')
 '''
 
 
@@ -246,7 +254,6 @@ def collect(*, state, output, emit, **kwargs):
 
     def test_stalled_discovery_retries_then_fails_without_advancing_checkpoint(self):
         provider = PROVIDER_PREAMBLE + '''\
-import threading
 def collect(*, state, output, emit, **kwargs):
     record_attempt()
     emit(stage='discover', status='start')
@@ -254,13 +261,12 @@ def collect(*, state, output, emit, **kwargs):
     output.mkdir(parents=True)
     (output / 'incomplete.txt').write_text('unfinished')
     try:
-        threading.Event().wait(30)
+        expire_discovery_deadline()
     except Exception:
         raise AssertionError('deadline was caught as a provider error')
 '''
         handler = signal.getsignal(signal.SIGALRM)
-        with tempfile.TemporaryDirectory() as temporary, \
-                patch("snapshot_pipeline.engine._DISCOVERY_TIMEOUT_SECONDS", 0.03):
+        with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             status, stdout, stderr, sleeps = self.run_cli(root, provider)
             self.assertEqual(status, 1)
@@ -277,7 +283,6 @@ def collect(*, state, output, emit, **kwargs):
 
     def test_stalled_discovery_can_recover_from_clean_state_on_retry(self):
         provider = PROVIDER_PREAMBLE + '''\
-import threading
 def collect(*, state, output, emit, **kwargs):
     attempt = record_attempt()
     emit(stage='discover', status='start')
@@ -287,13 +292,12 @@ def collect(*, state, output, emit, **kwargs):
     output.mkdir(parents=True)
     if attempt == 1:
         (output / 'incomplete.txt').write_text('unfinished')
-        threading.Event().wait(30)
+        expire_discovery_deadline()
     emit(stage='discover', status='ok', count=1)
     (output / 'complete.txt').write_text('complete body')
     return {'state': state, 'new_count': 1, 'discovered_count': 1}
 '''
-        with tempfile.TemporaryDirectory() as temporary, \
-                patch("snapshot_pipeline.engine._DISCOVERY_TIMEOUT_SECONDS", 0.03):
+        with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             status, stdout, stderr, sleeps = self.run_cli(root, provider)
             self.assertEqual(status, 0, stderr)
@@ -309,16 +313,15 @@ def collect(*, state, output, emit, **kwargs):
                       "emit(stage='discover', status='empty', count=0)",
                       "emit(stage='detail', status='start')"):
             provider = PROVIDER_PREAMBLE + f'''\
-import threading
 def collect(*, state, output, emit, **kwargs):
     record_attempt()
     emit(stage='discover', status='start')
+    assert signal.getitimer(signal.ITIMER_REAL)[0] > 0
     {event}
-    threading.Event().wait(0.06)
+    assert signal.getitimer(signal.ITIMER_REAL) == (0, 0)
     return {{'state': state, 'new_count': 0, 'discovered_count': 0}}
 '''
-            with self.subTest(event=event), tempfile.TemporaryDirectory() as temporary, \
-                    patch("snapshot_pipeline.engine._DISCOVERY_TIMEOUT_SECONDS", 0.03):
+            with self.subTest(event=event), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 status, stdout, stderr, sleeps = self.run_cli(root, provider)
                 self.assertEqual(status, 0, stderr)
