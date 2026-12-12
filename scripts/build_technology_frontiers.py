@@ -13,6 +13,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.lib.utils import ImageReader
 from stock_photo_assets import photo_caption
+from frontier_art import front, theme, wordmark
 from pypdf import PdfReader
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,34 +24,49 @@ ARCHIVE = next((path for path in [ROOT.parent / 'wechat-official-account-archive
 CONTENT = Path(os.environ.get('GATEX_EDITION_CONTENT', ROOT / 'content/technology-frontiers'))
 if os.environ.get('GATEX_SOURCE_ARCHIVE'):
     ARCHIVE = Path(os.environ['GATEX_SOURCE_ARCHIVE'])
-REVISION = '20260912-reviewed-edition'
+REVISION = '20261212-editorial-v2'
 W, H = 595.276, 841.89
 NAVY, BLUE, INK, MUTED, CYAN, LINE = map(HexColor,
-    ['#081D38', '#1267A3', '#182E43', '#5A6E80', '#43BDD7', '#D3E0EA'])
+    ['#102B36', '#00665D', '#162E34', '#485D62', '#008171', '#B5C2C0'])
 def register_fonts():
     roots = [Path(os.environ['GATEX_FONT_DIR'])] if os.environ.get('GATEX_FONT_DIR') else []
     roots += [Path('/System/Library/Fonts/Supplemental'),
         Path('/usr/share/fonts/truetype/liberation2'), Path('/usr/share/fonts/truetype/liberation')]
     for name, candidates in [('GX', ['Arial.ttf', 'LiberationSans-Regular.ttf']),
         ('GXB', ['Arial Bold.ttf', 'LiberationSans-Bold.ttf']),
-        ('GXS', ['Times New Roman.ttf', 'LiberationSerif-Regular.ttf'])]:
+        ('GXS', ['Times New Roman.ttf', 'LiberationSerif-Regular.ttf']),
+        ('GXStrong', ['Times New Roman Bold.ttf', 'LiberationSerif-Bold.ttf']),
+        ('GXDisplay', ['Times New Roman Bold.ttf', 'LiberationSerif-Bold.ttf'])]:
         font = next((root / file for root in roots for file in candidates if (root / file).is_file()), None)
+        preferred = {'GXS': 'SourceSerif4-Regular.ttf', 'GXStrong': 'SourceSerif4-Semibold.ttf',
+                     'GXDisplay': 'SourceSerif4Display-Semibold.ttf'}.get(name)
+        if preferred:
+            path = ROOT / '.local/frontier-fonts' / preferred
+            if path.is_file():
+                font = path
         if font is None: raise RuntimeError('Install Liberation fonts or set GATEX_FONT_DIR')
         pdfmetrics.registerFont(TTFont(name, str(font)))
 
 register_fonts()
+pdfmetrics.registerFontFamily('GX', normal='GX', bold='GXB')
 STYLES = {
-    'paragraph': ParagraphStyle('Body', fontName='GXS', fontSize=11.5, leading=16.6,
+    'paragraph': ParagraphStyle('Body', fontName='GXS', fontSize=11.9, leading=17.5,
         textColor=INK, spaceAfter=11, allowWidows=0, allowOrphans=0),
-    'heading': ParagraphStyle('Heading', fontName='GXB', fontSize=15, leading=20,
+    'heading': ParagraphStyle('Heading', fontName='GXDisplay', fontSize=19, leading=22.5,
         textColor=NAVY, spaceBefore=17, spaceAfter=10, keepWithNext=True),
-    'subheading': ParagraphStyle('Subheading', fontName='GXB', fontSize=11.5, leading=16,
+    'subheading': ParagraphStyle('Subheading', fontName='GXStrong', fontSize=13.6, leading=18.5,
         textColor=BLUE, spaceBefore=10, spaceAfter=8, keepWithNext=True),
-    'bullet': ParagraphStyle('Bullet', fontName='GXS', fontSize=11.5, leading=16.6,
+    'bullet': ParagraphStyle('Bullet', fontName='GXS', fontSize=11.9, leading=17.5,
         textColor=INK, leftIndent=13, firstLineIndent=-10, spaceAfter=7,
         allowWidows=0, allowOrphans=0),
-    'disclaimer': ParagraphStyle('Disclaimer', fontName='GX', fontSize=9.2, leading=13.2,
+    'disclaimer': ParagraphStyle('Disclaimer', fontName='GX', fontSize=9.6, leading=13.9,
         textColor=INK, spaceAfter=13, allowWidows=0, allowOrphans=0),
+    'legal': ParagraphStyle('LegalTitle', fontName='GXDisplay', fontSize=19, leading=25,
+        textColor=INK, spaceAfter=19, keepWithNext=True),
+    'observation': ParagraphStyle('Observation', fontName='GXStrong', fontSize=14.2, leading=18.6,
+        textColor=NAVY, spaceBefore=11, spaceAfter=8, allowWidows=0, allowOrphans=0),
+    'lead': ParagraphStyle('Opening', fontName='GXS', fontSize=14.1, leading=20.3,
+        textColor=NAVY, spaceAfter=15, allowWidows=0, allowOrphans=0),
     'note': ParagraphStyle('Note', fontName='GX', fontSize=9, leading=13,
         textColor=MUTED, spaceAfter=17),
 }
@@ -63,42 +79,32 @@ def display_text(text):
     cleaned = re.sub(r'https?://[^\s<>()\[\]{}]+', '', str(text))
     return re.sub(r'[ \t]{2,}', ' ', cleaned).strip()
 
-def draw_paragraph(c, text, x, y, width, size, leading, color, font='GX'):
-    p = Paragraph(escape(plain(text)).replace('\n', '<br/>'), ParagraphStyle(
-        'Cover', fontName=font, fontSize=size, leading=leading, textColor=color))
-    _, height = p.wrap(width, H); p.drawOn(c, x, y - height)
-    return y - height
-
 def page_art(c, doc, edition, total=None):
     c.saveState()
     if doc.page == 1:
-        c.setFillColor(NAVY); c.rect(0, 0, W, H, fill=1, stroke=0)
-        art_path = CONTENT / 'covers' / (edition['id'] + '.jpg')
-        if art_path.is_file() and (edition.get('coverGeneration') or {}).get('provider') != 'native':
-            art = ImageReader(str(art_path))
-            aw, ah = art.getSize(); scale = max(W / aw, H / ah)
-            c.drawImage(art, (W - aw * scale) / 2, (H - ah * scale) / 2,
-                width=aw * scale, height=ah * scale)
-        c.setFillColor(white); c.setFont('GXB', 23); c.drawString(48, H - 70, 'GATEX')
-        c.setFont('GX', 9); c.drawString(48, H - 91, 'INTELLIGENCE')
-        c.setStrokeColor(CYAN); c.line(48, H - 141, W - 48, H - 141)
-        draw_paragraph(c, 'TECHNOLOGY FRONTIERS', 48, H - 178, W - 96, 10, 14, CYAN, 'GXB')
-        size = 39 if len(edition['title']) < 45 else 34
-        y = draw_paragraph(c, edition['title'], 48, H - 216, W - 102, size, size + 5, white, 'GXS')
-        if y < 290: raise ValueError('Cover title overlaps edition date')
-        if (edition.get('coverGeneration') or {}).get('provider') == 'stock':
-            c.setFillColor(NAVY); c.rect(0, 0, W, 106, fill=1, stroke=0)
-        draw_paragraph(c, edition['sourceDate'], 48, 78, W - 96, 10, 15, HexColor('#C7DFEF'))
-        c.setFillColor(white); c.setFont('GX', 8); c.drawString(48, 38, 'GATEX.FUND')
+        path = CONTENT / 'covers' / (edition['id'] + '.jpg')
+        photograph = None
+        if path.is_file() and (edition.get('coverGeneration') or {}).get('provider') != 'native':
+            photograph = ImageReader(str(path))
+        front(c, edition, W, H, plain(edition['title']), photograph)
     else:
-        c.setFillColor(NAVY); c.rect(0, H - 8, W, 8, fill=1, stroke=0)
-        c.setFont('GXB', 11); c.drawString(48, H - 38, 'GATEX')
-        c.setFillColor(MUTED); c.setFont('GX', 8)
-        c.drawRightString(W - 48, H - 37, 'TECHNOLOGY FRONTIERS')
-        c.setStrokeColor(LINE); c.setLineWidth(.6); c.line(48, H - 51, W - 48, H - 51)
-        c.setFont('GX', 8); c.drawString(48, 32, 'GATEX INTELLIGENCE')
-        c.drawRightString(W - 48, 32, f'{doc.page:02d} / {total:02d}' if total else str(doc.page))
+        edge = 54
+        c.setFillColor(NAVY)
+        wordmark(c, edge, H-43, 16)
+        c.setFont('GX', 9)
+        c.drawRightString(W-edge, H-42, 'Technology Frontiers')
+        c.setStrokeColor(LINE)
+        c.setLineWidth(.55)
+        c.line(edge, H-56, W-edge, H-56)
+        c.line(edge, 52, W-edge, 52)
+        c.setFillColor(HexColor(theme(edition)[0][1]))
+        c.rect(edge, H-57, 47, 2.4, stroke=0, fill=1)
+        c.setFillColor(MUTED)
+        c.setFont('GX', 8.6)
+        c.drawString(edge, 32, edition['sourceDate'])
+        c.drawRightString(W-edge, 32, f'{doc.page:02d}   /   {total:02d}' if total else str(doc.page))
     c.restoreState()
+
 
 DISCLAIMER_PARAGRAPHS = [
     ('Purpose and scope', 'This publication is provided by GateX for general information and discussion. It is not personal investment, financial, legal, tax, accounting or other professional advice, an investment recommendation, or an offer, solicitation or commitment to buy, sell or underwrite any security, financial instrument, product or service. It does not take account of any reader\'s objectives, financial position, experience, jurisdiction or particular circumstances. Readers should obtain independent professional advice and conduct their own assessment before making decisions.'),
@@ -169,9 +175,14 @@ def disclaimer_paragraphs(edition):
         ('Sources, rights and third-party material', attribution + ' ' + DISCLAIMER_PARAGRAPHS[3][1]),
         DISCLAIMER_PARAGRAPHS[4]]
 
-def story(edition):
+def story(edition, scale=1.0):
     items = [Spacer(1, 1), PageBreak()]
     blocks = edition['blocks']
+    styles = dict(STYLES)
+    for name in ['lead', 'paragraph', 'observation', 'subheading', 'heading', 'bullet']:
+        base = STYLES[name]
+        styles[name] = ParagraphStyle(name, parent=base, fontSize=base.fontSize*scale,
+            leading=base.leading*scale, spaceAfter=base.spaceAfter*scale, spaceBefore=base.spaceBefore*scale)
     tables = {index: cells for index in range(1, len(blocks))
         if (cells := comparison_table_cells(blocks, index)) is not None}
     index = 0
@@ -190,14 +201,29 @@ def story(edition):
                 continue
             text = escape(plain(rendered)).replace('\n', '<br/>')
             if block['type'] == 'bullet': text = '- ' + text
-            items.append(Paragraph(text, STYLES[block['type']]))
+            kind = block['type']
+            if kind == 'paragraph' and index == 0 and len(rendered) < 520:
+                kind = 'lead'
+            # Keep even a long numbered observation readable. Only a true section
+            # title stays attached to the next paragraph, never a chain of headings.
+            if kind in ('heading', 'subheading'):
+                following = blocks[index+1]['type'] if index+1 < len(blocks) else None
+                if len(rendered) > 155:
+                    kind = 'paragraph'
+                elif following in ('heading', 'subheading', 'divider', None):
+                    kind = 'observation'
+                elif len(rendered) > 105:
+                    kind = 'subheading'
+            text = re.sub(r'^(\d+[.)])(?=\s)', r'<font name="GXB" color="#00665D">\1</font>', text)
+            items.append(Paragraph(text, styles[kind]))
         index += 1
     credit = photo_caption((edition.get('coverGeneration') or {}).get('source'))
     if credit:
         items.append(Paragraph(escape(plain(credit)), STYLES['note']))
-    items.extend([PageBreak(), Paragraph('DISCLAIMER & IMPORTANT INFORMATION', STYLES['heading'])])
+    items.extend([PageBreak(), Paragraph('DISCLAIMER & IMPORTANT INFORMATION', STYLES['legal'])])
     for title, body in disclaimer_paragraphs(edition):
-        items.append(Paragraph('<b>' + escape(title) + '.</b> ' + escape(plain(body)), STYLES['disclaimer']))
+        items.append(Paragraph('<font name="GXB" color="#00665D">' + escape(title) + '.</font> ' +
+            escape(plain(body)), STYLES['disclaimer']))
     return items
 
 def validate_source(edition):
@@ -225,16 +251,35 @@ def build(edition):
             for suffix in ('.pdf', '.json'):
                 old = path.with_suffix(suffix)
                 if old.exists(): shutil.copy2(old, archived / old.name)
-    pages = None
-    for target in (draft, path):
+    def compose(target, scale, total=None):
         doc = SimpleDocTemplate(str(target), pagesize=(W, H), rightMargin=48, leftMargin=48,
-            topMargin=72, bottomMargin=57, title=edition['title'], author=edition['sourceName'],
+            topMargin=71, bottomMargin=62, title=edition['title'], author=edition['sourceName'],
             subject='Unabridged English translation - GateX Technology Frontiers')
-        callback = lambda c, d: page_art(c, d, edition, pages)
-        doc.build(story(edition), onFirstPage=callback, onLaterPages=callback)
-        actual = len(PdfReader(target).pages)
-        if pages is not None: assert actual == pages
-        pages = actual
+        occupied = {}
+
+        def record(item):
+            if isinstance(item, (Paragraph, Table)):
+                occupied[doc.page] = (H-77-doc.frame._y) / (H-145)
+
+        doc.afterFlowable = record
+        callback = lambda c, d: page_art(c, d, edition, total)
+        doc.build(story(edition, scale), onFirstPage=callback, onLaterPages=callback)
+        count = len(PdfReader(target).pages)
+        return count, occupied.get(count-1, 0)
+
+    # Avoid an almost empty last article page without squeezing a long article
+    # into small print. The disclaimer always has an independent page.
+    scale = 1.
+    pages, fill = compose(draft, scale)
+    if pages > 3 and fill < .43:
+        for candidate in (.976, .949, .922, 1.034, 1.066):
+            count, coverage = compose(draft, candidate)
+            if count < pages or (count == pages and coverage > fill):
+                scale, pages, fill = candidate, count, coverage
+                if fill >= .48:
+                    break
+    actual, _ = compose(path, scale, pages)
+    assert actual == pages
     reader = PdfReader(path); extracted = '\n'.join(p.extract_text() or '' for p in reader.pages)
     assert not any('\u4e00' <= char <= '\u9fff' for char in extracted)
     assert all(len((p.extract_text() or '').strip()) > 60 for p in reader.pages)
