@@ -4,6 +4,9 @@ from io import BytesIO
 import importlib.util
 from pathlib import Path
 import unittest
+import tempfile
+from unittest.mock import patch
+from frontier_art import headline, theme
 from pypdf import PdfReader
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Table
 
@@ -105,5 +108,42 @@ class RendererTests(unittest.TestCase):
             and value.getPlainText() == 'DISCLAIMER & IMPORTANT INFORMATION')
         self.assertGreater(disclaimer_index, table_index)
         self.assertFalse(any(isinstance(value, Paragraph) and value.getPlainText().startswith('Source and edition note:') for value in items))
+
+class EditorialLayoutTests(unittest.TestCase):
+    def test_headlines_fit_the_panel_and_preserve_every_word(self):
+        for title in ['Short title', 'A long introduction followed by a question, ' * 4,
+                      'W' * 190, 'Measuring changes in technology across industries']:
+            size, lines = headline(title, 514, 225)
+            self.assertEqual(''.join(''.join(lines).split()), ''.join(title.split()))
+            self.assertLessEqual(size * 1.045 * len(lines), 225)
+            for line in lines:
+                self.assertLessEqual(renderer.pdfmetrics.stringWidth(line, 'GXDisplay', size), 514)
+
+    def test_a_week_has_distinct_print_art(self):
+        variants = [theme({'publishedAt': f'2026-12-{day:02d}'}) for day in range(1, 8)]
+        self.assertEqual(len(set(variants)), len(variants))
+
+    def test_real_pdf_keeps_article_and_separate_legal_page(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            lines = ['Section %s. Detailed observations on the history of computing and industry. ' % n
+                     + 'A source paragraph with examples and supporting facts. ' * 4 for n in range(12)]
+            (root / 'source.txt').write_text('\n'.join(lines))
+            info = edition([paragraph(line, i + 1, kind='heading' if i > 4 else 'paragraph')
+                            for i, line in enumerate(lines)])
+            info.update(archive='source.txt', publishedAt='2026-09-12', title='Computing in Practice',
+                        listingDescription='A test article', coverGeneration={'provider': 'native'})
+            with patch.multiple(renderer, CONTENT=root, ARCHIVE=root, OUT=root/'out', TEMP=root/'draft'):
+                result = renderer.build(info)
+            pages = [p.extract_text() for p in PdfReader(result['pdf']).pages]
+            self.assertGreaterEqual(len(pages), 4)
+            self.assertIn('Computing in Practice', ' '.join(pages[0].split()))
+            self.assertIn('DISCLAIMER & IMPORTANT INFORMATION', pages[-1])
+            self.assertIn('Unsolved Problems', pages[-1])
+            body = ' '.join(' '.join(pages[1:-1]).split())
+            self.assertNotIn('Unsolved Problems', body)
+            for n in range(12):
+                self.assertEqual(body.count(f'Section {n}.'), 1)
+
 
 if __name__ == '__main__': unittest.main()
