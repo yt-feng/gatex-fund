@@ -92,6 +92,41 @@ class DailyEditionTests(unittest.TestCase):
             with self.assertRaises(RuntimeError): daily.publish_pending(2,Path(temp))
         self.assertEqual(produce.call_count,2)
 
+    def test_account_failure_defers_model_work_but_publishes_reviewed_editions(self):
+        rows = [
+            {'id': 'new', 'publishedAt': '2026-12-03'},
+            {'id': 'partial', 'publishedAt': '2026-12-02', 'progress': {'translationBlocks': [{}]}},
+            {'id': 'reviewed', 'publishedAt': '2026-12-01', 'progress': {
+                'translation': {'blocks': [{}], 'reviewVersion': 'faithful-v1'}}},
+        ]
+
+        def produce(source, runtime):
+            if source['id'] == 'reviewed':
+                return
+            daily.model_call('Return JSON', {})
+
+        for status in (401, 402):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as temp, patch.dict(
+                    daily.os.environ, {'GATEX_TRANSLATION_PROVIDER': 'deepseek',
+                                       'GATEX_DEEPSEEK_CREDENTIAL': 'fixture'}, clear=True), patch.object(
+                    daily, 'api', return_value={'sources': rows}), patch.object(
+                    daily, 'produce', side_effect=produce) as publish, patch.object(
+                    daily, 'request_json', side_effect=daily.ServiceFailure(status, 'service')) as model:
+                with self.assertRaises(daily.ServiceFailure) as raised:
+                    daily.publish_pending(3, Path(temp))
+                self.assertEqual(raised.exception.scope, 'translation-account')
+                self.assertEqual(raised.exception.status, status)
+                self.assertEqual([call.args[0]['id'] for call in publish.call_args_list], ['new', 'reviewed'])
+                model.assert_called_once()
+
+    def test_queue_service_failure_does_not_defer_other_translations(self):
+        rows = [{'id': 'new', 'publishedAt': '2026-12-02'}, {'id': 'old', 'publishedAt': '2026-12-01'}]
+        with tempfile.TemporaryDirectory() as temp, patch.object(daily, 'api', return_value={'sources': rows}), \
+                patch.object(daily, 'produce', side_effect=[daily.ServiceFailure(402, 'service'), {}]) as publish:
+            with self.assertRaisesRegex(RuntimeError, 'editions remain pending'):
+                daily.publish_pending(2, Path(temp))
+            self.assertEqual(publish.call_count, 2)
+
     def test_http_failure_logging_exposes_only_controlled_status_and_scope(self):
         import io
         auth=daily.HTTPError('https://example.test',403,'Denied',{'content-type':'application/json'},io.BytesIO(b'{"error":"Intelligence intake credentials are not valid."}'))
