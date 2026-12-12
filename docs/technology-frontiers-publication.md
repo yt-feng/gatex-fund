@@ -36,7 +36,7 @@ Configure these repository variables after the Worker endpoints are deployed:
 - `ENABLE_TECHNOLOGY_FRONTIERS_PUBLICATION=true`
 - `ENABLE_TECHNOLOGY_FRONTIERS_HISTORICAL_BACKFILL=true`
 - `GATEX_TECHNOLOGY_SOURCE_BIZ_SHA256`: SHA-256 of the approved publisher identity.
-- `GATEX_TRANSLATION_MODEL`: optional text model, default `gpt-4o-mini`.
+- `GATEX_TECHNOLOGY_TRANSLATION_MODEL`: optional text model, default `deepseek-v4-pro`.
 
 The workflow uses the dedicated `GATEX_TECHNOLOGY_PUBLICATION_SECRET` and the
 `DEEPSEEK_API_KEY` repository secrets. The Worker keeps only the SHA-256 hash of
@@ -83,10 +83,13 @@ ask the model only for the content it needs to edit. Validate before saving
 progress or calling a later paid stage. Never repair malformed output by
 dropping source content, accepting a summary or marking an incomplete review
 as complete. Service and credential failures are not model-structure errors and
-must not be retried by this content-repair helper. A failed edition does not
-stop later eligible queue items from being attempted. Idempotent GateX service
-requests retry transient transport and HTTP failures at most three times; paid
-model calls do not use this transport replay helper.
+must not be retried by this content-repair helper. An edition-specific failure
+still allows later queue items to run. If the production translation provider
+returns HTTP 401 or 402, the publisher defers remaining editions that need that
+account and can finish editions with a saved, reviewed translation. The run
+reports the HTTP status and deferred count. A later run resumes from saved progress.
+Idempotent GateX service requests retry transient transport and HTTP failures at
+most three times. Paid model calls use a separate request path.
 
 Use these rules for future model-driven publishing changes and add regressions
 for each new failure class. The GitHub workflow's checked-out publisher is the
@@ -110,9 +113,9 @@ The daily run processes at most five pending editions by default. Historical
 backfill prepares up to twenty source records per day by default and is
 resumable until the sealed article-list cursor reaches the end. A valid empty
 queue reports zero; it does not generate filler or repeatedly reissue old articles.
-Failures remain pending, fail the Action visibly, and do not prevent other queued
-editions in that run from completing. This workflow does not perform subscriber
-mail delivery; the website's consent-based daily digest handles new publications.
+Failed and deferred editions remain pending. An unresolved failure makes the
+Action exit with an error even if other eligible editions completed. The website's
+consent-based daily digest handles subscriber mail delivery for new publications.
 
 Run offline verification:
 

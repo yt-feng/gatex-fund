@@ -173,7 +173,13 @@ def model_call(system, payload):
         'messages': [{'role': 'system', 'content': system},
                      {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}]}
     if provider == 'deepseek': request['thinking'] = {'type': 'disabled'}
-    return parse_model_json(request_json(base + '/chat/completions', token, request))
+    try:
+        response = request_json(base + '/chat/completions', token, request)
+    except ServiceFailure as error:
+        if provider == 'deepseek' and error.status in {401, 402}:
+            raise ServiceFailure(error.status, 'translation-account') from None
+        raise
+    return parse_model_json(response)
 
 def validate_blocks(blocks, total, start=1, source_lines=None):
     if not isinstance(blocks, list): raise ValueError('Invalid translated blocks')
@@ -362,13 +368,17 @@ def translation_entries(result, lines, start, end):
     return validate_blocks([{'type': block.get('type'), 'text': block.get('text'),
         'sourceLines': [i, i]} for i, block in zip(expected, blocks)], end - start, start + 1, lines)
 
+def has_reviewed_translation(saved):
+    return bool(saved.get('blocks')) and saved.get('reviewVersion') == 'faithful-v1'
+
+
 def translate(source):
     progress = source.get('progress') or {}
     saved = progress.get('translation') or {}
     lines = source['lines']
     if saved.get('blocks'):
         validate_blocks(saved['blocks'], len(lines), source_lines=lines)
-        if saved.get('reviewVersion') == 'faithful-v1': return saved
+        if has_reviewed_translation(saved): return saved
         return review_translation(source, saved)
     blocks = progress.get('translationBlocks') or []
     if blocks:
@@ -630,16 +640,28 @@ def publish_pending(limit, runtime):
         seen_cursors.add(cursor)
     records.sort(reverse=True)
     count, failures = 0, []
+    account_error, deferred = None, 0
     for _, _, path in records[:max(20, limit * 4)]:
         source = json.loads(path.read_text())
         try:
+            if account_error is not None:
+                saved = (source.get('progress') or {}).get('translation') or {}
+                if not has_reviewed_translation(saved):
+                    deferred += 1
+                    continue
             produce(source, runtime); count += 1
             print('stage=edition status=published id=' + source['id'], flush=True)
             if count >= limit: break
         except Exception as error:
+            if isinstance(error, ServiceFailure) and error.scope == 'translation-account':
+                account_error = error
             failures.append(type(error).__name__)
             print('stage=edition status=failed id=' + source['id'] + ' phase=' + CURRENT_STAGE +
                 ' error_type=' + type(error).__name__ + failure_status(error), file=sys.stderr, flush=True)
+    if account_error is not None:
+        CURRENT_STAGE = 'translation-account'
+        print(f'stage=translation-account deferred={deferred} published={count}', file=sys.stderr, flush=True)
+        raise account_error
     if failures: raise RuntimeError('One or more editions remain pending')
     return count
 
