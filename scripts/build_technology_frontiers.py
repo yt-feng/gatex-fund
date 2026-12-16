@@ -280,15 +280,20 @@ def build(edition):
                     break
     actual, _ = compose(path, scale, pages)
     assert actual == pages
-    reader = PdfReader(path); extracted = '\n'.join(p.extract_text() or '' for p in reader.pages)
-    assert not any('\u4e00' <= char <= '\u9fff' for char in extracted)
-    assert all(len((p.extract_text() or '').strip()) > 60 for p in reader.pages)
-    cover = reader.pages[0].extract_text() or ''
+    page_text = [p.extract_text() or '' for p in PdfReader(path).pages]
+    assert not any('\u4e00' <= char <= '\u9fff' for text in page_text for char in text)
+    assert all(len(text.strip()) > 60 for text in page_text[1:]), 'Insufficient text on a non-cover page'
+    # A complete cover can be very short. Compare the printed fields directly,
+    # ignoring whitespace introduced by title wrapping and PDF extraction.
+    cover = page_text[0]
+    title = plain(edition['title']).strip()
+    expected = f"GateX {edition['sourceDate']} TECHNOLOGY FRONTIERS {title}"
+    assert title and ''.join(cover.split()) == ''.join(expected.split()), 'Cover text mismatch'
     assert edition['sourceName'] not in cover and 'translation' not in cover.lower()
-    final_text = reader.pages[-1].extract_text() or ''
+    final_text = page_text[-1]
     assert 'DISCLAIMER & IMPORTANT INFORMATION' in final_text, 'Disclaimer must occupy one separate final page'
     assert all(title in final_text for title, _ in disclaimer_paragraphs(edition)), 'Disclaimer is incomplete'
-    assert 'DISCLAIMER & IMPORTANT INFORMATION' not in (reader.pages[-2].extract_text() or '')
+    assert 'DISCLAIMER & IMPORTANT INFORMATION' not in page_text[-2]
     stamp = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
     record = {
         'id': edition['id'], 'section': 'technology-frontiers', 'kind': 'pdf',
