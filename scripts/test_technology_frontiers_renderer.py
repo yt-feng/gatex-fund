@@ -123,6 +123,39 @@ class EditorialLayoutTests(unittest.TestCase):
         variants = [theme({'publishedAt': f'2026-12-{day:02d}'}) for day in range(1, 8)]
         self.assertEqual(len(set(variants)), len(variants))
 
+    def test_cover_requires_the_actual_headline_even_when_short(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            line = 'A full paragraph on the development and adoption of new computing technologies.'
+            (root / 'source.txt').write_text(line)
+            info = edition([paragraph(line, 1)])
+            info.update(archive='source.txt', publishedAt='2026-01-16', sourceDate='16 January 2026',
+                        title='AI', listingDescription='A test article', coverGeneration={'provider': 'native'})
+            with patch.multiple(renderer, CONTENT=root, ARCHIVE=root, OUT=root/'out', TEMP=root/'draft'):
+                result = renderer.build(info)
+                cover = PdfReader(result['pdf']).pages[0].extract_text().strip()
+                self.assertLessEqual(len(cover), 60)
+                self.assertTrue(cover.endswith('AI'))
+
+                # A substituted headline must fail even if it exceeds the old character threshold.
+                original_front = renderer.front
+                def substitute(c, edition, width, height, title, photograph):
+                    original_front(c, edition, width, height, 'An entirely different headline', photograph)
+                with patch.object(renderer, 'front', substitute):
+                    with self.assertRaisesRegex(AssertionError, 'Cover'):
+                        renderer.build(info)
+
+    def test_short_cover_does_not_exempt_empty_article_pages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'source.txt').write_text('X')
+            info = edition([paragraph('X', 1)])
+            info.update(archive='source.txt', publishedAt='2026-01-16', sourceDate='16 January 2026',
+                        title='AI', listingDescription='A test article', coverGeneration={'provider': 'native'})
+            with patch.multiple(renderer, CONTENT=root, ARCHIVE=root, OUT=root/'out', TEMP=root/'draft'):
+                with self.assertRaisesRegex(AssertionError, 'Insufficient'):
+                    renderer.build(info)
+
     def test_real_pdf_keeps_article_and_separate_legal_page(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
