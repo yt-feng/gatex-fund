@@ -34,6 +34,7 @@ jobs:
           PYTHONPATH: src
           RUNTIME_AGE_IDENTITY: ${{ secrets.RUNTIME_AGE_IDENTITY }}
           TIKHUB_WECHAT_TOKEN: ${{ secrets.TIKHUB_WECHAT_TOKEN }}
+          DAJIALA_WECHAT_KEY: ${{ secrets.DAJIALA_WECHAT_KEY }}
           SNAPSHOT_COLLECTION_METHOD: tikhub
           SNAPSHOT_API_PROFILE: source-a
           SNAPSHOT_MAX_NEW_ITEMS: '10'

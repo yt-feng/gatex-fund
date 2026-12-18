@@ -33,6 +33,16 @@ cover images and inline images are sealed in the existing export format before
 the checkpoint advances. The primary workflow requires `TIKHUB_WECHAT_TOKEN`;
 an absent credential fails explicitly instead of skipping collection.
 
+The primary scheduled archive can use Dajiala when TikHub discovery or both
+detail endpoints fail after their normal retries. Set the optional Actions
+secret `DAJIALA_WECHAT_KEY` to enable it. Removing this secret disables the
+alternate feed. A valid empty primary page, an unverified publisher, or a
+credential rejection does not trigger a paid request. Each run checks TikHub
+first and can request up to two alternate history pages and ten alternate
+article bodies. The alternate feed verifies the sealed publisher, account,
+document identity and publication time. Cursor tags keep pagination separate.
+The secondary archive and manual intake do not receive this credential.
+
 When a discovery candidate requires verification, it is deferred while later
 candidates are checked for attributable articles. Known anchors after that
 block cannot hide later candidates. Discovery stops once the configured number
