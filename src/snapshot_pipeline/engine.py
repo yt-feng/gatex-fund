@@ -146,7 +146,11 @@ def run_pipeline(
     with private_output_path.open("w", encoding="utf-8") as private_output:
         os.chmod(private_output_path, 0o600)
         safe_logger = _safe_logger(sys.stdout)
-        with contextlib.redirect_stdout(private_output), contextlib.redirect_stderr(private_output):
+        alternate = contextlib.nullcontext()
+        if os.environ.get("DAJIALA_WECHAT_KEY"):
+            from intelligence_sources.dajiala import primary_archive
+            alternate = primary_archive(config)
+        with alternate, contextlib.redirect_stdout(private_output), contextlib.redirect_stderr(private_output):
             for attempt in range(len(_DISCOVERY_RETRY_DELAYS) + 1):
                 stages: set[str] = set()
                 discovery_finished = False

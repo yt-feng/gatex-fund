@@ -133,6 +133,8 @@ class TikHubTransport:
         bearer = token.strip()
         if len(bearer) < 24 or any(character.isspace() for character in bearer):
             raise BackfillError("TikHub credential is unavailable")
+        from .dajiala import current
+        self.alternate = current.get()
         self.base_url = f"https://{parsed.hostname}"
         self.token = bearer
         self.timeout = timeout
@@ -196,8 +198,14 @@ class TikHubTransport:
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             if endpoint in {DETAIL_ENDPOINT, FALLBACK_DETAIL_ENDPOINT}:
                 raise TikHubDetailResponseError("TikHub returned an invalid article detail response") from error
+            if self.alternate:
+                raise TikHubTransportError("Invalid discovery response") from error
             raise BackfillError("TikHub returned an invalid response") from error
         if not isinstance(payload, dict) or payload.get("code") != 200:
+            if self.alternate and isinstance(payload, dict):
+                code = str(payload.get("code"))
+                if code.isdigit() and len(code) == 3 and recoverable_detail_error(TikHubHTTPError(int(code))):
+                    raise TikHubHTTPError(int(code))
             raise BackfillError("TikHub rejected the request")
         return payload
 
@@ -218,7 +226,16 @@ def verify_profile(
 ) -> None:
     if not _USERNAME.fullmatch(username):
         raise BackfillError("verified TikHub username is unavailable")
-    payload = transport.post(PROFILE_ENDPOINT, {"username": username, "raw": False})
+    try:
+        payload = transport.post(PROFILE_ENDPOINT, {"username": username, "raw": False})
+    except (TikHubHTTPError, TikHubTransportError) as error:
+        alternate = getattr(transport, "alternate", None)
+        if not alternate or not recoverable_detail_error(error):
+            raise
+        alternate._check(username, expected_publisher)
+        alternate.page(transport, username)
+        alternate.discovery_failed = True
+        return
     data = payload.get("data")
     if not isinstance(data, dict):
         raise BackfillError("TikHub profile identity did not match the sealed profile")
@@ -282,22 +299,35 @@ def fetch_page(
     offset: str,
     page_size: int,
 ) -> tuple[list[BackfillCandidate], str, bool]:
-    payload = transport.post(
-        ARTICLES_ENDPOINT,
-        {
-            "username": username,
-            "page_size": max(10, min(page_size, 20)),
-            "offset": offset,
-            "item_show_type": 0,
-            "raw": True,
-        },
-    )
-    data = payload.get("data")
-    if not isinstance(data, dict) or data.get("biz_username") != username:
-        raise BackfillError("TikHub article page identity did not match the sealed profile")
-    next_offset = str(data.get("next_offset") or "")
-    is_end = bool(data.get("is_end"))
-    return candidates_from_page(data), next_offset, is_end
+    alternate = getattr(transport, "alternate", None)
+    prefix = "dajiala:"
+    if offset.startswith(prefix):
+        if not alternate:
+            raise BackfillError("Alternate cursor requires its original provider")
+        return alternate.archive_page(transport, username, offset[len(prefix):])
+    if alternate and alternate.discovery_failed and not offset:
+        return alternate.archive_page(transport, username, "")
+    try:
+        payload = transport.post(
+            ARTICLES_ENDPOINT,
+            {
+                "username": username,
+                "page_size": max(10, min(page_size, 20)),
+                "offset": offset,
+                "item_show_type": 0,
+                "raw": True,
+            },
+        )
+        data = payload.get("data")
+        if not isinstance(data, dict) or data.get("biz_username") != username:
+            raise BackfillError("TikHub article page identity did not match the sealed profile")
+        if alternate and not isinstance(data.get("articles"), list):
+            raise TikHubTransportError("Invalid discovery page")
+        return candidates_from_page(data), str(data.get("next_offset") or ""), bool(data.get("is_end"))
+    except (TikHubHTTPError, TikHubTransportError) as error:
+        if not alternate or not recoverable_detail_error(error) or offset:
+            raise
+        return alternate.archive_page(transport, username, "")
 
 
 def _detail_content(payload: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -368,7 +398,11 @@ def fetch_detail(
     for attempt, endpoint in enumerate((DETAIL_ENDPOINT, FALLBACK_DETAIL_ENDPOINT, DETAIL_ENDPOINT, FALLBACK_DETAIL_ENDPOINT)):
         try:
             payload = transport.post(endpoint, body)
-            _detail_content(payload)
+            content = _detail_content(payload)
+            alternate = getattr(transport, "alternate", None)
+            if alternate and not content.get("del_reason_id") and not str(content.get("content_text") or "").strip():
+                alternate._check(content.get("user_name"), content.get("nick_name"))
+                raise TikHubDetailResponseError("Primary article body is empty")
             return payload
         except (TikHubHTTPError, TikHubTransportError) as error:
             if not recoverable_detail_error(error):
@@ -376,6 +410,9 @@ def fetch_detail(
             last_error = error
             if attempt < 3:
                 getattr(transport, 'sleeper', time.sleep)((0, 1, 3)[attempt])
+    alternate = getattr(transport, "alternate", None)
+    if alternate:
+        return alternate.detail(transport, candidate)
     raise last_error
 
 

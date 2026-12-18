@@ -13,6 +13,11 @@ vault_relative="${SNAPSHOT_VAULT_DIR:-vault}"
 intake_mode="${SNAPSHOT_INTAKE_MODE:-off}"
 collection_method="${SNAPSHOT_COLLECTION_METHOD:-sogou}"
 api_profile="${SNAPSHOT_API_PROFILE:-source-a}"
+alternate_key=""
+if [[ "$collection_method" == "tikhub" && "$api_profile" == "source-a" && "$profile_root_value" == "sealed" ]]; then
+  alternate_key="${DAJIALA_WECHAT_KEY:-}"
+fi
+unset DAJIALA_WECHAT_KEY
 intake_secret="${GATEX_INTELLIGENCE_INTAKE_SECRET-}"
 unset GATEX_INTELLIGENCE_INTAKE_SECRET
 frontier_secret="${GATEX_TECHNOLOGY_PUBLICATION_SECRET:-$intake_secret}"
@@ -171,14 +176,14 @@ if [[ -n "$token_env" ]]; then
   unset token_value
 fi
 
-PYTHONPATH="$repo_root/src" python3 -m snapshot_pipeline.cli run \
+DAJIALA_WECHAT_KEY="$alternate_key" PYTHONPATH="$repo_root/src" python3 -m snapshot_pipeline.cli run \
   --config "$work_dir/runtime-config.json" \
   --provider "$work_dir/provider-overlay.py" \
   --state "$work_dir/state.json" \
   --state-out "$work_dir/state.next.json" \
   --work "$work_dir/run" \
   --result "$work_dir/result.json"
-unset TIKHUB_WECHAT_TOKEN
+unset TIKHUB_WECHAT_TOKEN alternate_key
 
 new_count="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["new_count"]))' "$work_dir/result.json")"
 state_changed="$(python3 -c 'import json,sys; print("1" if json.load(open(sys.argv[1]))["state_changed"] else "0")' "$work_dir/result.json")"
