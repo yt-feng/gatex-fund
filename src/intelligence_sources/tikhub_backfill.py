@@ -177,7 +177,10 @@ class TikHubTransport:
         )
         response = None
         try:
-            response = self.opener(request, min(self.timeout, remaining))
+            # Reserve room for alternate discovery inside the 180-second
+            # snapshot deadline, even if primary retries all time out.
+            deadline_limit = 15 if self.alternate and endpoint in {PROFILE_ENDPOINT, ARTICLES_ENDPOINT} else self.timeout
+            response = self.opener(request, min(self.timeout, remaining, deadline_limit))
             status_value = getattr(response, "status", None)
             status = int(status_value if status_value is not None else response.getcode())
             raw = response.read(20_000_001)
@@ -232,7 +235,7 @@ def verify_profile(
         alternate = getattr(transport, "alternate", None)
         if not alternate or not recoverable_detail_error(error):
             raise
-        alternate._check(username, expected_publisher)
+        alternate.check_identity(username, expected_publisher)
         alternate.page(transport, username)
         alternate.discovery_failed = True
         return
@@ -400,8 +403,9 @@ def fetch_detail(
             payload = transport.post(endpoint, body)
             content = _detail_content(payload)
             alternate = getattr(transport, "alternate", None)
-            if alternate and not content.get("del_reason_id") and not str(content.get("content_text") or "").strip():
-                alternate._check(content.get("user_name"), content.get("nick_name"))
+            if (alternate and str(content.get("del_reason_id") or 0) == "0"
+                    and not str(content.get("content_text") or "").strip()):
+                alternate.check_identity(content.get("user_name"), content.get("nick_name"))
                 raise TikHubDetailResponseError("Primary article body is empty")
             return payload
         except (TikHubHTTPError, TikHubTransportError) as error:

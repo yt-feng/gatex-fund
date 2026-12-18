@@ -203,3 +203,18 @@ class ArchiveRoutingTests(unittest.TestCase):
                     instance = TikHubTransport("synthetic-primary-credential-012345")
                     self.assertEqual(instance.alternate is not None, profile == "source-a")
                 self.assertIsNone(current.get())
+
+    def test_timeouts_leave_room_for_alternate_before_discovery_deadline(self):
+        self.primary.side_effect = TimeoutError
+        self.backup.side_effect = [response(page())]
+        self.assertEqual(len(self.discover()[0]), 1)
+        self.assertLessEqual(sum(c.args[1] for c in self.primary.call_args_list), 45)
+
+    def test_permanent_http_error_does_not_charge_fallback(self):
+        from intelligence_sources.tikhub_backfill import TikHubHTTPError, fetch_detail
+        self.primary.side_effect = TikHubHTTPError(401)
+        with self.assertRaises(TikHubHTTPError):
+            self.discover()
+        with self.assertRaises(TikHubHTTPError):
+            fetch_detail(self.transport, ARTICLE)
+        self.backup.assert_not_called()

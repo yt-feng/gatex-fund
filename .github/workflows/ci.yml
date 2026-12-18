@@ -21,7 +21,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends fonts-liberation2
-          python3 -m pip install --disable-pip-version-check -r requirements-technology-frontiers.txt
+          python3 -m pip install --disable-pip-version-check -r requirements-technology-frontiers.txt beautifulsoup4==4.14.3
           python3 scripts/install_frontier_fonts.py
       - name: Run offline tests
         env:

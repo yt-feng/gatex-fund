@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import html
+import http.client
 import json
 import os
 import time
-import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -14,7 +14,7 @@ from urllib.parse import parse_qsl, urlparse
 
 from bs4 import BeautifulSoup
 
-from .source_text import _Paragraphs
+from .source_text import html_paragraphs
 from .tikhub_backfill import (
     BackfillCandidate, BackfillError, TikHubTransportError, _NO_REDIRECT_OPENER,
     _USERNAME, _required_text, canonical_article_url,
@@ -96,12 +96,12 @@ class Dajiala:
                 value = json.loads(raw)
             if not isinstance(value, dict) or str(value.get("code")) != "0":
                 raise ValueError
-        except (ValueError, OSError, urllib.error.URLError):
+        except (ValueError, OSError, http.client.HTTPException):
             self.stop = True
             raise TikHubTransportError("Alternate article service unavailable") from None
         return value
 
-    def _check(self, username, publisher):
+    def check_identity(self, username, publisher):
         if (username != self.username or
                 _required_text(publisher, "publisher", 160).casefold() != self.publisher.casefold()):
             raise BackfillError("Alternate publisher identity mismatch")
@@ -114,11 +114,11 @@ class Dajiala:
         return clean, fields
 
     def page(self, transport, username, offset=""):
-        self._check(username, self.publisher)
+        self.check_identity(username, self.publisher)
         if offset in self.cache:
             return self.cache[offset]
         reply = self._post(transport, "post_history", ghid=username, nickname="", url="", offset=offset)
-        self._check(reply.get("ghid"), reply.get("nickname"))
+        self.check_identity(reply.get("ghid"), reply.get("nickname"))
         rows = reply.get("data")
         end = str(reply.get("is_end"))
         cursor = reply.get("offset") or ""
@@ -156,7 +156,7 @@ class Dajiala:
         data = reply.get("data")
         if not isinstance(data, dict):
             raise TikHubTransportError("Invalid alternate article detail")
-        self._check(data.get("gh_id"), data.get("nickname"))
+        self.check_identity(data.get("gh_id"), data.get("nickname"))
         alias = str(data.get("wxid") or "").strip()
         if (data.get("biz") != self.biz or self._url(data.get("article_url"))[0] != url
                 or (self.alias and alias not in (self.username, self.alias))):
@@ -173,9 +173,7 @@ class Dajiala:
         for node in body.select("script,style,noscript,head"):
             node.decompose()
         rich = body.decode_contents()
-        parser = _Paragraphs()
-        parser.feed(rich)
-        text = "\n".join(p.strip() for p in "".join(parser.parts).splitlines() if p.strip())
+        text = "\n".join(html_paragraphs(rich))
         if not text:
             raise TikHubTransportError("Empty alternate article body")
         # Some responses return the original account id in place of the alias.
@@ -185,6 +183,7 @@ class Dajiala:
             bizuin=self.biz, mid=fields["mid"], idx=fields["idx"], sn=fields["sn"],
             title=title, author=data.get("author") or "", create_timestamp=stamp,
             content_text=text, content_noencode=rich, content_url=url,
-            cover=data.get("cover_url") or "", digest=data.get("desc") or "",
+            cdn_url=data.get("cover_url") or "", cover=data.get("cover_url") or "",
+            digest=data.get("desc") or "",
         )
         return {"code": 200, "data": {"content": content}, "provider": "dajiala"}

@@ -27,6 +27,13 @@ class _Paragraphs(HTMLParser):
             self.parts.append(data)
 
 
+def html_paragraphs(rich_html: str) -> list[str]:
+    parser = _Paragraphs()
+    parser.feed(rich_html)
+    parser.close()
+    return [part.strip() for part in "".join(parser.parts).splitlines() if part.strip()]
+
+
 def source_lines(text: str, rich_html: str = '') -> list[str]:
     if not isinstance(text, str) or not text.strip():
         raise ValueError('Source body is empty')
@@ -37,9 +44,7 @@ def source_lines(text: str, rich_html: str = '') -> list[str]:
     if len(lines) != 1:
         return lines
     if rich_html:
-        parser = _Paragraphs()
-        parser.feed(rich_html)
-        paragraphs = [part.strip() for part in ''.join(parser.parts).splitlines() if part.strip()]
+        paragraphs = html_paragraphs(rich_html)
         positions = [i for i, char in enumerate(text) if not char.isspace()]
         original = ''.join(text[i] for i in positions)
         if len(paragraphs) > 1 and ''.join(re.sub(r'\s', '', part) for part in paragraphs) == original:
