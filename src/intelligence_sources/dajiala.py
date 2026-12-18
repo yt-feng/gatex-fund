@@ -60,6 +60,7 @@ class Dajiala:
         self.pages = self.details = 0
         self.cache = {}
         self.discovery_failed = False
+        self.detail_offline = False
         self.stop = False
         self._last = 0.0
 
@@ -169,7 +170,15 @@ class Dajiala:
         if not isinstance(raw, str) or not raw.strip():
             raise TikHubTransportError("Missing alternate article body")
         soup = BeautifulSoup(raw, "html.parser")
-        body = soup.select_one("#js_content") or soup.body or soup
+        body = soup.select_one("#js_content")
+        if body is None:
+            # article_html returns complete documents with the article title
+            # or a bare body fragment. Reject verification and error pages.
+            if (soup.select_one("form, #js_verify, #captcha, .weui-msg, .weui-msg__title") or
+                    soup.html and (not soup.title or not soup.body or
+                        " ".join(soup.title.get_text().split()) != title)):
+                raise TikHubTransportError("Alternate service did not return an article page")
+            body = soup.body or soup
         for node in body.select("script,style,noscript,head"):
             node.decompose()
         rich = body.decode_contents()

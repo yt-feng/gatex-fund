@@ -218,3 +218,26 @@ class ArchiveRoutingTests(unittest.TestCase):
         with self.assertRaises(TikHubHTTPError):
             fetch_detail(self.transport, ARTICLE)
         self.backup.assert_not_called()
+
+    def test_all_detail_endpoints_unreachable_only_skips_retries_in_same_run(self):
+        from intelligence_sources.tikhub_backfill import fetch_detail
+        other_url = URL.replace("mid=123", "mid=456")
+        other = BackfillCandidate("Other", other_url, "", STAMP)
+        self.transport.alternate.max_details = 2
+        self.primary.side_effect = TimeoutError
+        self.backup.side_effect = [response(detail()), response(detail(article_url=other_url, title="Other"))]
+        for row in (ARTICLE, other):
+            self.assertEqual(fetch_detail(self.transport, row)["provider"], "dajiala")
+        self.assertEqual(self.primary.call_count, 4)
+        self.assertLessEqual(sum(c.args[1] for c in self.primary.call_args_list), 80)
+        self.assertFalse(Dajiala(CONFIG, "fixture").detail_offline)
+
+    def test_verification_page_is_never_used_as_article_body(self):
+        for markup in (
+            "<html><head><title>Verify</title></head><body>Verify to proceed</body></html>",
+            "<html><body>Verification required</body></html>",
+            '<div class="weui-msg"><p>Access denied</p></div>',
+        ):
+            with self.subTest(markup=markup), self.assertRaises(TikHubTransportError):
+                self.backup.side_effect = [response(detail(html=markup))]
+                Dajiala(CONFIG, "fixture", opener=self.backup).detail(self.transport, ARTICLE)

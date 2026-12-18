@@ -179,8 +179,10 @@ class TikHubTransport:
         try:
             # Reserve room for alternate discovery inside the 180-second
             # snapshot deadline, even if primary retries all time out.
-            deadline_limit = 15 if self.alternate and endpoint in {PROFILE_ENDPOINT, ARTICLES_ENDPOINT} else self.timeout
-            response = self.opener(request, min(self.timeout, remaining, deadline_limit))
+            timeout = min(self.timeout, remaining)
+            if self.alternate:
+                timeout = min(timeout, 15 if endpoint in {PROFILE_ENDPOINT, ARTICLES_ENDPOINT} else 20)
+            response = self.opener(request, timeout)
             status_value = getattr(response, "status", None)
             status = int(status_value if status_value is not None else response.getcode())
             raw = response.read(20_000_001)
@@ -397,12 +399,15 @@ def fetch_detail(
     candidate: BackfillCandidate,
 ) -> dict[str, Any]:
     body = {"url": canonical_article_url(candidate.source_url), "raw": True}
+    alternate = getattr(transport, "alternate", None)
+    if alternate and alternate.detail_offline:
+        return alternate.detail(transport, candidate)
     last_error = None
+    network_failures = 0
     for attempt, endpoint in enumerate((DETAIL_ENDPOINT, FALLBACK_DETAIL_ENDPOINT, DETAIL_ENDPOINT, FALLBACK_DETAIL_ENDPOINT)):
         try:
             payload = transport.post(endpoint, body)
             content = _detail_content(payload)
-            alternate = getattr(transport, "alternate", None)
             if (alternate and str(content.get("del_reason_id") or 0) == "0"
                     and not str(content.get("content_text") or "").strip()):
                 alternate.check_identity(content.get("user_name"), content.get("nick_name"))
@@ -412,10 +417,14 @@ def fetch_detail(
             if not recoverable_detail_error(error):
                 raise
             last_error = error
+            if isinstance(error, TikHubTransportError) and isinstance(error.__cause__, OSError):
+                network_failures += 1
             if attempt < 3:
                 getattr(transport, 'sleeper', time.sleep)((0, 1, 3)[attempt])
-    alternate = getattr(transport, "alternate", None)
     if alternate:
+        # A document-specific rejection cannot disable the primary service.
+        # Only four transport failures across both endpoints open the circuit.
+        alternate.detail_offline = network_failures == 4
         return alternate.detail(transport, candidate)
     raise last_error
 
